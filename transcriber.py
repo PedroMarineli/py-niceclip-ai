@@ -171,3 +171,4 @@ class AudioTranscriber:
             "segments": segments,
             "words": words,
         }
+

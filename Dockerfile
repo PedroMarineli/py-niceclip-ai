@@ -14,3 +14,4 @@ COPY . .
 
 ENV PYTHONUNBUFFERED=1
 ENTRYPOINT ["python", "main.py"]
+

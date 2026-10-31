@@ -124,3 +124,4 @@ class VisionAnalyzer:
             "mean_motion": 0.45,
             "points": pts,
         }
+
