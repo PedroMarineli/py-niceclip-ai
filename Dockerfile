@@ -10,8 +10,14 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+RUN groupadd -g 10001 niceclip && \
+    useradd -u 10001 -g niceclip -m -s /bin/bash niceclip && \
+    mkdir -p /app/data && \
+    chown -R niceclip:niceclip /app
 
+COPY --chown=niceclip:niceclip . .
+
+USER niceclip
 ENV PYTHONUNBUFFERED=1
 ENTRYPOINT ["python", "main.py"]
 
