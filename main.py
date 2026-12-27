@@ -1,11 +1,13 @@
+import contextlib
 import json
 import os
 import threading
 import time
-from typing import Dict, Any
+from collections.abc import Callable
+from typing import Any
+
 import psycopg2
 import redis
-
 from transcriber import AudioTranscriber
 from vision import VisionAnalyzer
 
@@ -17,23 +19,19 @@ CHANNEL_EVENTS = "niceclip:events"
 def is_job_cancelled(r_client: redis.Redis, pg_conn, job_id: str) -> bool:
     if not job_id:
         return False
-    try:
+    with contextlib.suppress(redis.RedisError, OSError):
         val = r_client.get(f"niceclip:cancel:{job_id}")
         if val in ("cancel", b"cancel"):
             return True
-    except Exception:
-        pass
     try:
         with pg_conn.cursor() as cur:
             cur.execute("SELECT status FROM jobs WHERE job_id = %s;", (job_id,))
             row = cur.fetchone()
             if row and row[0] == "FAILED":
                 return True
-    except Exception:
-        try:
+    except psycopg2.Error:
+        with contextlib.suppress(psycopg2.Error):
             pg_conn.rollback()
-        except Exception:
-            pass
     return False
 
 
@@ -58,7 +56,7 @@ def publish_progress(
     }
     try:
         r_client.publish(CHANNEL_EVENTS, json.dumps(ev))
-    except Exception as exc:
+    except (redis.RedisError, OSError, TypeError, ValueError) as exc:
         print(f"[py-niceclip-ai] Erro ao publicar evento Redis: {exc}")
 
     if not update_db or not job_id or job_id.startswith("preload_"):
@@ -79,9 +77,23 @@ def publish_progress(
                 (status, progress, stage, message, now, job_id),
             )
         pg_conn.commit()
-    except Exception as exc:
+    except psycopg2.Error as exc:
         pg_conn.rollback()
         print(f"[py-niceclip-ai] Erro ao atualizar progresso no PostgreSQL: {exc}")
+
+
+def _make_progress_callback(
+    r_client: redis.Redis,
+    pg_conn,
+    job_id: str,
+    status: str,
+    stage: str,
+    update_db: bool,
+) -> Callable[[float, str], None]:
+    def _on_progress(pct: float, text: str) -> None:
+        publish_progress(r_client, pg_conn, job_id, status, pct, stage, text, update_db=update_db)
+
+    return _on_progress
 
 
 def connect_postgres(db_url: str):
@@ -90,12 +102,12 @@ def connect_postgres(db_url: str):
             conn = psycopg2.connect(db_url)
             print("[py-niceclip-ai] Conectado ao PostgreSQL!")
             return conn
-        except Exception as exc:
+        except (psycopg2.Error, OSError) as exc:
             print(f"[py-niceclip-ai] Aguardando PostgreSQL ({exc})...")
             time.sleep(2)
 
 
-def load_system_config(pg_conn) -> Dict[str, Any]:
+def load_system_config(pg_conn) -> dict[str, Any]:
     try:
         with pg_conn.cursor() as cur:
             cur.execute("SELECT config_json FROM system_config WHERE id = 1;")
@@ -104,11 +116,9 @@ def load_system_config(pg_conn) -> Dict[str, Any]:
                 if isinstance(row[0], dict):
                     return row[0]
                 return json.loads(row[0])
-    except Exception as exc:
-        try:
+    except (psycopg2.Error, ValueError, TypeError) as exc:
+        with contextlib.suppress(psycopg2.Error):
             pg_conn.rollback()
-        except Exception:
-            pass
         print(f"[py-niceclip-ai] Aviso ao ler system_config: {exc}")
     return {}
 
@@ -123,10 +133,8 @@ def start_heartbeat(redis_url: str, name: str, interval: float = 5.0, ttl: int =
         client = redis.Redis.from_url(redis_url, socket_timeout=3, socket_connect_timeout=3)
         key = f"niceclip:heartbeat:{name}"
         while True:
-            try:
+            with contextlib.suppress(redis.RedisError, OSError):
                 client.set(key, str(time.time()), ex=ttl)
-            except Exception:
-                pass
             time.sleep(interval)
 
     threading.Thread(target=_loop, name=f"heartbeat-{name}", daemon=True).start()
@@ -166,7 +174,7 @@ def main():
         except (redis.exceptions.TimeoutError, redis.exceptions.ConnectionError):
             time.sleep(1)
             continue
-        except Exception as exc:
+        except (redis.RedisError, OSError) as exc:
             print(f"[py-niceclip-ai] Aviso na leitura da fila Redis: {exc}")
             time.sleep(2)
             continue
@@ -212,8 +220,8 @@ def main():
                 ok, info_msg = transcriber.preload_model(
                     model_name=model_to_load,
                     device=dev_pref,
-                    on_progress=lambda pct, text: publish_progress(
-                        r_client, pg_conn, preload_id, "TRANSCRIBING", pct, "Onboarding Whisper", text, update_db=False
+                    on_progress=_make_progress_callback(
+                        r_client, pg_conn, preload_id, "TRANSCRIBING", "Onboarding Whisper", False
                     ),
                 )
                 publish_progress(
@@ -275,11 +283,9 @@ def main():
                         r_row = cur.fetchone()
                         if r_row and r_row[0]:
                             video_title = str(r_row[0])
-                except Exception:
-                    try:
+                except psycopg2.Error:
+                    with contextlib.suppress(psycopg2.Error):
                         pg_conn.rollback()
-                    except Exception:
-                        pass
 
             whisper_stage = f"🔴 Bloco #{chunk_index+1} (Whisper)" if is_live_chunk else "Faster-Whisper VAD"
             publish_progress(
@@ -305,8 +311,8 @@ def main():
                 video_title=video_title,
                 fast_ai_mode=fast_ai_mode,
                 is_live_chunk=is_live_chunk,
-                on_progress=lambda pct, text: publish_progress(
-                    r_client, pg_conn, job_id, "TRANSCRIBING", pct, whisper_stage, text, update_db=not is_live_chunk
+                on_progress=_make_progress_callback(
+                    r_client, pg_conn, job_id, "TRANSCRIBING", whisper_stage, not is_live_chunk
                 ),
             )
 
@@ -324,8 +330,8 @@ def main():
                 video_path=video_path,
                 video_hash=video_hash,
                 detect_facecam=bool(detect_fc),
-                on_progress=lambda pct, text: publish_progress(
-                    r_client, pg_conn, job_id, "ANALYZING", pct, vision_stage, text, update_db=not is_live_chunk
+                on_progress=_make_progress_callback(
+                    r_client, pg_conn, job_id, "ANALYZING", vision_stage, not is_live_chunk
                 ),
             )
 
@@ -351,11 +357,9 @@ def main():
                                 (json.dumps(facecam_box), time.time(), job_id),
                             )
                         pg_conn.commit()
-                    except Exception as exc:
-                        try:
+                    except (psycopg2.Error, TypeError, ValueError) as exc:
+                        with contextlib.suppress(psycopg2.Error):
                             pg_conn.rollback()
-                        except Exception:
-                            pass
                         print(f"[py-niceclip-ai] Aviso ao salvar facecam_box da live: {exc}")
 
                 publish_progress(
@@ -427,7 +431,7 @@ def main():
             r_client.rpush(QUEUE_CURATE, json.dumps(curate_msg))
             print(f"[py-niceclip-ai] Job {job_id} encaminhado para {QUEUE_CURATE}!")
 
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             print(f"[py-niceclip-ai] Erro ao processar job: {exc}")
             time.sleep(2)
 

@@ -1,7 +1,9 @@
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Dict, Any, Optional, Tuple, List
+from typing import Any
+
 import cv2
 import numpy as np
 
@@ -19,7 +21,7 @@ class VisionAnalyzer:
         self.data_dir = Path(data_dir)
         self.cache_dir = self.data_dir / "cache"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.cascades: List[Tuple[str, cv2.CascadeClassifier]] = []
+        self.cascades: list[tuple[str, cv2.CascadeClassifier]] = []
         for name in [
             "haarcascade_frontalface_default.xml",
             "haarcascade_frontalface_alt2.xml",
@@ -31,7 +33,7 @@ class VisionAnalyzer:
                 if not c.empty():
                     self.cascades.append((name, c))
 
-    def _detect_faces_multiscale(self, gray: np.ndarray, clahe_gray: np.ndarray) -> List[Tuple[int, int, int, int]]:
+    def _detect_faces_multiscale(self, gray: np.ndarray, clahe_gray: np.ndarray) -> list[tuple[int, int, int, int]]:
         found = []
         h, w = gray.shape[:2]
         min_sz = max(24, int(min(w, h) * 0.12))
@@ -58,7 +60,7 @@ class VisionAnalyzer:
         video_hash: str,
         detect_facecam: bool = True,
         on_progress: Callable[[float, str], None] = lambda p, m: None,
-    ) -> Tuple[Dict[str, Any], Optional[Dict[str, float]]]:
+    ) -> tuple[dict[str, Any], dict[str, float] | None]:
         on_progress(60.0, "Iniciando análise visual OpenCV em 100% do vídeo (Motion + Reação Facecam)...")
 
         if not os.path.exists(video_path):
@@ -78,13 +80,13 @@ class VisionAnalyzer:
         total_dur = max(10.0, total_frames / fps) if total_frames > 0 else 60.0
         max_samples = 400
         window_sec = max(0.5, round(total_dur / float(max_samples), 2))
-        step_frames = max(1, int(round(fps * window_sec)))
+        step_frames = max(1, round(fps * window_sec))
 
         clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
         prev_gray_small = None
         frame_diffs = []
-        corner_face_votes: Dict[str, List[Tuple[float, float, float, float]]] = {
+        corner_face_votes: dict[str, list[tuple[float, float, float, float]]] = {
             "top_right": [],
             "top_left": [],
             "bottom_right": [],
@@ -209,7 +211,7 @@ class VisionAnalyzer:
         on_progress(70.0, f"Análise OpenCV concluída ({len(points)} janelas, Facecam: {'detectada' if facecam_box else 'não detectada'})!")
         return motion_map, facecam_box
 
-    def _default_motion_map(self, dur: float) -> Dict[str, Any]:
+    def _default_motion_map(self, dur: float) -> dict[str, Any]:
         pts = [{"time": round(i * 0.5, 2), "motion": 0.45} for i in range(int(dur * 2))]
         return {
             "window_sec": 0.5,
