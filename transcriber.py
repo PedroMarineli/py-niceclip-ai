@@ -1,7 +1,9 @@
+import contextlib
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Dict, Any, List, Tuple
+from typing import Any
 
 
 class AudioTranscriber:
@@ -22,19 +24,17 @@ class AudioTranscriber:
         self._model_name = None
         self._model_device = None
 
-    def _resolve_device_and_compute(self, device_pref: str) -> Tuple[str, str]:
+    def _resolve_device_and_compute(self, device_pref: str) -> tuple[str, str]:
         pref = (device_pref or self.device or "auto").lower().strip()
         if pref == "cuda":
             return "cuda", "float16"
         if pref == "cpu":
             return "cpu", "int8"
         # Auto detection: check CUDA availability via ctranslate2
-        try:
+        with contextlib.suppress(ImportError, RuntimeError, OSError, ValueError):
             import ctranslate2
             if ctranslate2.get_cuda_device_count() > 0:
                 return "cuda", "float16"
-        except Exception:
-            pass
         return "cpu", "int8"
 
     @staticmethod
@@ -63,7 +63,7 @@ class AudioTranscriber:
         model_name: str = "base",
         device: str = "auto",
         on_progress: Callable[[float, str], None] = lambda p, m: None,
-    ) -> Tuple[bool, str]:
+    ) -> tuple[bool, str]:
         try:
             from faster_whisper import WhisperModel
 
@@ -76,7 +76,7 @@ class AudioTranscriber:
                     compute_type=compute_type,
                     download_root=str(self.models_dir),
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 print(f"[py-niceclip-ai] Falha ao inicializar com {dev}/{compute_type} ({exc}). Recorrendo a CPU int8...")
                 dev, compute_type = "cpu", "int8"
                 self._model = WhisperModel(
@@ -88,7 +88,7 @@ class AudioTranscriber:
             self._model_name = model_name
             self._model_device = dev
             return True, f"Modelo Faster-Whisper '{model_name}' pronto em {self.models_dir} ({dev}/{compute_type})!"
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             return False, f"Falha ao carregar modelo '{model_name}': {exc}"
 
     def transcribe(
@@ -105,12 +105,12 @@ class AudioTranscriber:
         fast_ai_mode: bool = False,
         is_live_chunk: bool = False,
         on_progress: Callable[[float, str], None] = lambda p, m: None,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         # 1. Verifica se já existe transcrição em cache para este hash e modelo (descarta se for mock antigo ou live ao vivo)
         if not is_live_chunk:
             cache_file = self.cache_dir / f"cached_{video_hash}_{model_name}_audio_transcript.json"
             if cache_file.exists():
-                try:
+                with contextlib.suppress(OSError, ValueError, TypeError, KeyError, AttributeError):
                     content_str = cache_file.read_text(encoding="utf-8")
                     if "Olha esse momento insano na live!" in content_str or "PELA AMOR DE DEUS" in content_str:
                         cache_file.unlink(missing_ok=True)
@@ -119,8 +119,6 @@ class AudioTranscriber:
                         if raw.get("words") or raw.get("segments"):
                             on_progress(52.0, f"Transcrição word-level em cache carregada ({len(raw.get('words', []))} palavras)!")
                             return self._normalize_payload(raw)
-                except Exception:
-                    pass
 
         # 2. Executa Faster-Whisper real (padrão na v4.1: fast_ai_mode=False)
         if not fast_ai_mode and os.path.exists(wav_path):
@@ -137,7 +135,7 @@ class AudioTranscriber:
                             compute_type=compute_type,
                             download_root=str(self.models_dir),
                         )
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         print(f"[py-niceclip-ai] Falha ao inicializar com {dev}/{compute_type} ({exc}). Recorrendo a CPU int8...")
                         dev, compute_type = "cpu", "int8"
                         self._model = WhisperModel(
@@ -152,7 +150,7 @@ class AudioTranscriber:
                 # Enriquecimento contextual seguro sem alucinação de prompt
                 context_prompt = self._build_safe_prompt(video_title, initial_prompt)
 
-                tx_kwargs: Dict[str, Any] = {
+                tx_kwargs: dict[str, Any] = {
                     "language": None if (language == "auto" or not language) else language,
                     "vad_filter": vad_filter,
                     "word_timestamps": True,
@@ -171,8 +169,8 @@ class AudioTranscriber:
 
                 segments_gen, info = self._model.transcribe(wav_path, **tx_kwargs)
                 duration = float(getattr(info, "duration", 30.0) or 30.0)
-                segments: List[Dict[str, Any]] = []
-                words: List[Dict[str, Any]] = []
+                segments: list[dict[str, Any]] = []
+                words: list[dict[str, Any]] = []
 
                 for seg in segments_gen:
                     # Filtro anti-alucinação: descarta ruídos, tiros e loops de tokens
@@ -223,7 +221,7 @@ class AudioTranscriber:
                     out_file = self.cache_dir / f"cached_{video_hash}_{model_name}_audio_transcript.json"
                     out_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
                     return payload
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 print(f"[py-niceclip-ai] Erro durante transcrição Faster-Whisper: {exc}")
 
         # 3. Fallback limpo: se o áudio não possuir fala detectável ou se fast_ai_mode=True, não alucina frases fictícias
@@ -238,15 +236,13 @@ class AudioTranscriber:
         return payload
 
     def _estimate_wav_duration(self, wav_path: str) -> float:
-        try:
+        with contextlib.suppress(OSError, TypeError, ValueError):
             size = os.path.getsize(wav_path)
             if size > 44:
                 return max(5.0, round((size - 44) / 32000.0, 2))
-        except Exception:
-            pass
         return 30.0
 
-    def _normalize_payload(self, raw: Dict[str, Any]) -> Dict[str, Any]:
+    def _normalize_payload(self, raw: dict[str, Any]) -> dict[str, Any]:
         words = raw.get("words") or []
         segments = raw.get("segments") or []
         if not words and segments:
