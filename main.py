@@ -143,10 +143,7 @@ def start_heartbeat(redis_url: str, name: str, interval: float = 5.0, ttl: int =
 def main():
     data_dir = os.getenv("DATA_DIR", "/app/data")
     redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-    db_url = os.getenv(
-        "DATABASE_URL",
-        "postgres://niceclip:niceclip_secret@localhost:5432/niceclip_v4?sslmode=disable",
-    )
+    db_url = os.environ["DATABASE_URL"]
     default_device = os.getenv("COMPUTE_DEVICE", "auto")
 
     # socket_timeout=30 (muito maior que o timeout=5 do blpop) evita TimeoutError espúrio a cada 5s
